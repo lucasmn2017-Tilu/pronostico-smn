@@ -1,0 +1,41 @@
+name: Pronóstico SMN
+
+on:
+  schedule:
+    - cron: "25 */3 * * *"   # cada 3 h; si no hay corrida nueva del SMN, no hace nada
+  workflow_dispatch:
+
+permissions:
+  contents: read
+  pages: write
+  id-token: write
+
+concurrency:
+  group: smn
+  cancel-in-progress: false
+
+jobs:
+  pronostico:
+    runs-on: ubuntu-latest
+    timeout-minutes: 40
+    environment:
+      name: github-pages
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - run: pip install h5py numpy
+      - name: Sacar el pronóstico de los puntos
+        env:
+          SMN_PUBLICADO: https://${{ github.repository_owner }}.github.io/${{ github.event.repository.name }}
+        run: python smn_punto.py
+      - name: ¿Hay algo nuevo?
+        id: nuevo
+        run: if [ -d salida ]; then echo "si=1" >> "$GITHUB_OUTPUT"; fi
+      - if: steps.nuevo.outputs.si == '1'
+        uses: actions/upload-pages-artifact@v3
+        with:
+          path: salida
+      - if: steps.nuevo.outputs.si == '1'
+        uses: actions/deploy-pages@v4
