@@ -6,7 +6,7 @@ on:
   workflow_dispatch:
 
 permissions:
-  contents: read
+  contents: write   # para el commit vacío que la mantiene activa
   pages: write
   id-token: write
 
@@ -22,6 +22,15 @@ jobs:
       name: github-pages
     steps:
       - uses: actions/checkout@v4
+      - name: Mantener activa la tarea (GitHub apaga las programadas tras 60 días sin cambios en el repositorio)
+        run: |
+          dias=$(( ( $(date +%s) - $(git log -1 --format=%ct) ) / 86400 ))
+          if [ "$dias" -ge 45 ]; then
+            git config user.name "github-actions[bot]"
+            git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+            git commit --allow-empty -m "Mantener activa la tarea programada"
+            git push
+          fi
       - uses: actions/setup-python@v5
         with:
           python-version: "3.12"
