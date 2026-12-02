@@ -18,6 +18,8 @@ import numpy as np
 
 BUCKET = "https://smn-ar-wrf.s3.amazonaws.com"
 VARIABLES = ["T2", "PP", "HR2", "magViento10", "dirViento10"]
+RADIO_KM = 25   # «la zona»: alrededor de cada punto
+VERSION = 2     # 2: con la lluvia de la zona
 HORAS = int(os.environ.get("SMN_HORAS", "72"))
 BLOQUE = 4 << 20  # se piden pedazos de 4 MB
 
@@ -96,12 +98,16 @@ def ultima_corrida():
     raise SystemExit("No hay ninguna corrida completa en las últimas 48 h")
 
 
-def leer_hora(base, h, indices):
+def leer_hora(base, h, indices, zonas):
     with h5py.File(ArchivoRemoto(f"{BUCKET}/{base}{h:03d}.nc"), "r") as f:
         out = {}
         for v in VARIABLES:
             campo = f[v][0]  # el bloque es el mapa entero
             out[v] = [float(campo[i, j]) for i, j in indices]
+            if v == "PP":
+                # la zona: qué parte tiene lluvia (≥ 0,2 mm en la hora) y el máximo
+                out["zona"] = [float((campo[z] >= 0.2).mean() * 100) for z in zonas]
+                out["mmz"] = [float(campo[z].max()) for z in zonas]
         return h, out
 
 
@@ -113,7 +119,7 @@ def main():
     if publicado:
         try:
             viejo = json.loads(http(f"{publicado}/{puntos[0]['id']}.json"))
-            if viejo.get("corrida") == corrida.strftime("%Y-%m-%dT%H:00Z"):
+            if viejo.get("corrida") == corrida.strftime("%Y-%m-%dT%H:00Z") and viejo.get("version") == VERSION:
                 print("Ya está publicada esta corrida", flush=True)
                 return 0
         except Exception:
@@ -121,16 +127,18 @@ def main():
 
     with h5py.File(ArchivoRemoto(f"{BUCKET}/{base}000.nc"), "r") as f:
         lat, lon = f["lat"][:], f["lon"][:]
-    indices = []
+    indices, zonas = [], []
     for p in puntos:
         d = (lat - p["lat"]) ** 2 + ((lon - p["lon"]) * np.cos(np.radians(p["lat"]))) ** 2
         i, j = np.unravel_index(np.argmin(d), d.shape)
         indices.append((int(i), int(j)))
+        km = np.sqrt(((lat - p["lat"]) * 111.2) ** 2 + ((lon - p["lon"]) * 111.2 * np.cos(np.radians(p["lat"]))) ** 2)
+        zonas.append(np.nonzero(km <= RADIO_KM))
         print(p["id"], "-> celda", i, j, float(lat[i, j]), float(lon[i, j]), flush=True)
 
     datos = {}
     with cf.ThreadPoolExecutor(8) as ex:
-        for h, out in ex.map(lambda h: leer_hora(base, h, indices), range(1, HORAS + 1)):
+        for h, out in ex.map(lambda h: leer_hora(base, h, indices, zonas), range(1, HORAS + 1)):
             datos[h] = out
             print("hora", h, flush=True)
 
@@ -144,6 +152,8 @@ def main():
                 "utc": (corrida + dt.timedelta(hours=h)).strftime("%Y-%m-%dT%H:00Z"),
                 "temp": round(o["T2"][k], 1),
                 "mm": round(max(0.0, o["PP"][k]), 1),
+                "zona": round(o["zona"][k]),          # % de la zona (25 km) con lluvia en esa hora
+                "mmz": round(max(0.0, o["mmz"][k]), 1),  # lo máximo que llueve en la zona
                 "hum": round(o["HR2"][k]),
                 "viento": round(o["magViento10"][k] * 3.6),  # m/s → km/h
                 "dir": round(o["dirViento10"][k]) % 360,
@@ -151,6 +161,7 @@ def main():
         i, j = indices[k]
         res = {
             "fuente": "SMN · modelo WRF determinístico 4 km (AWS Open Data smn-ar-wrf)",
+            "version": VERSION, "radio_km": RADIO_KM,
             "corrida": corrida.strftime("%Y-%m-%dT%H:00Z"),
             "generado": dt.datetime.now(dt.timezone.utc).strftime("%Y-%m-%dT%H:%MZ"),
             "lugar": p["id"], "lat": round(float(lat[i, j]), 4), "lon": round(float(lon[i, j]), 4),
