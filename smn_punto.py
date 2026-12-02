@@ -19,7 +19,7 @@ import numpy as np
 BUCKET = "https://smn-ar-wrf.s3.amazonaws.com"
 VARIABLES = ["T2", "PP", "HR2", "magViento10", "dirViento10"]
 RADIO_KM = 25   # «la zona»: alrededor de cada punto
-VERSION = 2     # 2: con la lluvia de la zona
+VERSION = 3     # 2: con la lluvia de la zona; 3: la zona cuenta la hora anterior, la actual y la siguiente
 HORAS = int(os.environ.get("SMN_HORAS", "72"))
 BLOQUE = 4 << 20  # se piden pedazos de 4 MB
 
@@ -106,7 +106,7 @@ def leer_hora(base, h, indices, zonas):
             out[v] = [float(campo[i, j]) for i, j in indices]
             if v == "PP":
                 # la zona: qué parte tiene lluvia (≥ 0,2 mm en la hora) y el máximo
-                out["zona"] = [float((campo[z] >= 0.2).mean() * 100) for z in zonas]
+                out["llz"] = [campo[z] >= 0.2 for z in zonas]   # qué celdas de la zona tienen lluvia
                 out["mmz"] = [float(campo[z].max()) for z in zonas]
         return h, out
 
@@ -147,12 +147,17 @@ def main():
         horas = []
         for h in range(1, HORAS + 1):
             o = datos[h]
+            # la zona, como chance de un solo modelo: celdas con lluvia en la hora anterior, esta o la siguiente
+            vec = [datos[x]["llz"][k] for x in (h - 1, h, h + 1) if x in datos]
+            zona3 = float(np.logical_or.reduce(vec).mean() * 100)
+            zona1 = float(o["llz"][k].mean() * 100)
             # cada archivo es el estado a esa hora; la lluvia (PP) es la de la hora que termina ahí
             horas.append({
                 "utc": (corrida + dt.timedelta(hours=h)).strftime("%Y-%m-%dT%H:00Z"),
                 "temp": round(o["T2"][k], 1),
                 "mm": round(max(0.0, o["PP"][k]), 1),
-                "zona": round(o["zona"][k]),          # % de la zona (25 km) con lluvia en esa hora
+                "zona": round(zona3),                 # % de la zona (25 km) con lluvia en la hora anterior, esta o la siguiente
+                "zona1": round(zona1),                # % de la zona con lluvia solo en esta hora
                 "mmz": round(max(0.0, o["mmz"][k]), 1),  # lo máximo que llueve en la zona
                 "hum": round(o["HR2"][k]),
                 "viento": round(o["magViento10"][k] * 3.6),  # m/s → km/h
